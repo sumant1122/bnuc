@@ -5,9 +5,9 @@
 [![Blood 0.0.30](https://img.shields.io/badge/Blood-0.0.30-crimson.svg)](https://github.com/anomalyco/blood)
 [![Status: Experimental](https://img.shields.io/badge/status-experimental-orange.svg)](#highlights)
 
-A minimalist, zero-daemon Linux micro-VM container engine for **Apple Silicon macOS**, inspired by [Nucleus](https://github.com/sumant1122/Nucleus) and written in [Blood](https://github.com/anomalyco/blood).
+A minimalist, zero-daemon Linux micro-VM container engine for **Apple Silicon macOS** — built as a fast, hardware-isolated **sandbox for AI agents** and local workloads. Inspired by [Nucleus](https://github.com/sumant1122/Nucleus) and written in [Blood](https://github.com/anomalyco/blood).
 
-Runs isolated **Alpine Linux 6.12 (`aarch64`)** sandboxes on Apple's `Virtualization.framework` — booting from cold start to command execution and clean shutdown in **~300 ms**.
+Runs isolated **Alpine Linux 6.12 (`aarch64`)** micro-VMs on Apple's `Virtualization.framework`: air-gapped by default, scoped `virtio-fs` mounts (`:ro` supported), and **~300 ms** cold start to clean shutdown.
 
 > **Early prototype.** Built with Blood `0.0.30` (pre-alpha). Designed for local experimentation and fast AI-agent sandboxing on macOS arm64.
 
