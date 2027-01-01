@@ -1,0 +1,55 @@
+namespace bnuc
+
+test "build_init_cpio starts with newc magic and ends with TRAILER" {
+    let archive = build_init_cpio("#!/bin/sh\necho hi\n")
+    assert archive.len() > 120
+    assert (archive.len() % 4) == 0
+    // "070701"
+    assert archive[0] == 48u8
+    assert archive[1] == 55u8
+    assert archive[2] == 48u8
+    assert archive[3] == 55u8
+    assert archive[4] == 48u8
+    assert archive[5] == 49u8
+}
+
+test "parse_mount parses rw and ro specs" {
+    let m1 = parse_mount("/tmp/work:/work", 0) catch { std.Malformed { .. } => { assert false; return } }
+    assert m1.tag == "m0"
+    assert m1.host_path == "/tmp/work"
+    assert m1.guest_path == "/work"
+    assert !m1.read_only
+
+    let m2 = parse_mount("/tmp/data:/data:ro", 1) catch { std.Malformed { .. } => { assert false; return } }
+    assert m2.tag == "m1"
+    assert m2.read_only
+}
+
+test "extract_guest_output strips markers and reads exit code" {
+    let raw = "boot noise\n__BNUC_START__\nhello world\n__BNUC_EXIT_42__\npoweroff\n"
+    let (out, rc) = extract_guest_output(raw)
+    assert out == "hello world"
+    assert rc == 42
+}
+
+test "RunRecord json round-trip" {
+    let rec = RunRecord {
+        id: "sb123"
+        name: "agent-1"
+        image: "alpine"
+        command: "uname -a"
+        cpus: 2
+        memory_mb: 512
+        network: false
+        status: "exited"
+        exit_code: 0
+        elapsed_ms: 410
+    }
+    let encoded = std.json.encode<RunRecord>(rec)
+    let decoded = std.json.decode<RunRecord>(encoded) catch {
+        std.json.Bad { .. } => { assert false; return }
+    }
+    assert decoded.id == "sb123"
+    assert decoded.name == "agent-1"
+    assert decoded.elapsed_ms == 410
+}

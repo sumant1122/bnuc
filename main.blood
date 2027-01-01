@@ -1,0 +1,456 @@
+namespace bnuc
+
+pub const ALPINE_VERSION: str = "v3.21"
+pub const ALPINE_KERNEL_URL: str = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/netboot/vmlinuz-virt"
+pub const ALPINE_INITRD_URL: str = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/netboot/initramfs-virt"
+
+priv fn bnuc_home() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    std.path.join(home, ".bnuc")
+}
+
+priv fn image_dir(name: str) -> str needs { std.sys.Env } {
+    std.path.join(std.path.join(bnuc_home(), "images"), name)
+}
+
+priv fn runs_path() -> str needs { std.sys.Env } {
+    std.path.join(bnuc_home(), "runs.json")
+}
+
+priv fn vz_helper_path() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let exe_rel = "vz/vz_vm"
+    if file_exists(exe_rel) { return exe_rel }
+    let fallback = std.path.join(bnuc_home(), "bin/vz_vm")
+    let beside = try {
+        let p = std.sys.Process.self_path()?
+        std.path.join(std.path.parent(p)?, "vz/vz_vm")
+    } catch {
+        std.sys.IoError { .. } => fallback.clone()
+        std.NotFound { .. } => fallback.clone()
+    }
+    if file_exists(beside) { return beside }
+    fallback
+}
+
+priv fn run_host(program: str, move args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    std.sys.Process.run(cmd)?
+}
+
+priv fn write_out(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(s)?
+}
+
+priv fn cmd_help() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    write_out("""
+        bnuc — minimalist Linux micro-VM container engine in Blood (macOS arm64)
+
+        Usage:
+          bnuc info
+          bnuc pull alpine
+          bnuc images
+          bnuc run [options] -- <command> [args...]
+          bnuc ps
+          bnuc rm <id|name>
+
+        Run options:
+          --name NAME            Name this sandbox run
+          --cpus N               Number of vCPUs (default: 2)
+          --memory MB            Memory limit in MiB (default: 512)
+          --mount HOST:GUEST[:ro]  Share host directory via virtio-fs (repeatable)
+          --net                  Enable NAT networking (air-gapped by default)
+          -i, -t, -it, --interactive  Attach interactive TTY shell (no default timeout)
+          --timeout SEC          Hard wall-clock timeout in seconds (default: 30)
+        """)?
+    0u8
+}
+
+priv fn cmd_info() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let home = bnuc_home()
+    let helper = vz_helper_path()
+    let helper_ok = file_exists(helper)
+    let alpine_dir = image_dir("alpine")
+    let kernel_ok = file_exists(std.path.join(alpine_dir, "Image"))
+    let initrd_ok = file_exists(std.path.join(alpine_dir, "initramfs"))
+    let runs = load_runs(runs_path())
+    let os_ver = try {
+        run_host("sw_vers", ["-productVersion"])?.stdout.trim().clone()
+    } catch {
+        std.sys.IoError { .. } => "unknown"
+        std.sys.Nonzero { .. } => "unknown"
+    }
+    let arch = try {
+        run_host("uname", ["-m"])?.stdout.trim().clone()
+    } catch {
+        std.sys.IoError { .. } => "unknown"
+        std.sys.Nonzero { .. } => "unknown"
+    }
+    write_out("bnuc 0.1.0 (Apple Virtualization.framework)\n")?
+    write_out("  host:       macOS ${os_ver} (${arch})\n")?
+    write_out("  state dir:  ${home}\n")?
+    let helper_status = if helper_ok { "ready" } else { "missing" }
+    let img_status = if kernel_ok && initrd_ok { "cached" } else { "not pulled (run: bnuc pull alpine)" }
+    write_out("  vz helper:  ${helper} (${helper_status})\n")?
+    write_out("  alpine img: ${img_status}\n")?
+    write_out("  runs:       ${runs.len()}\n")?
+    if helper_ok { 0u8 } else { 1u8 }
+}
+
+priv fn cmd_pull(name: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    if name != "alpine" {
+        std.sys.Stdio.eprintln("bnuc: only 'alpine' image is supported in v0.1.0")
+        return 2u8
+    }
+    let dir = image_dir("alpine")
+    std.sys.Fs.make_dir_all(dir)?
+    let gz_kernel = std.path.join(dir, "vmlinuz-virt.gz")
+    let raw_kernel = std.path.join(dir, "Image")
+    let initrd = std.path.join(dir, "initramfs")
+
+    write_out("pulling alpine ${ALPINE_VERSION} (aarch64 virt kernel + initramfs)...\n")?
+    let _ = run_host("curl", ["-fsSL", ALPINE_KERNEL_URL, "-o", gz_kernel.clone()]) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bnuc: failed to run curl")
+            return 1u8
+        }
+        std.sys.Nonzero { .. } => {
+            std.sys.Stdio.eprintln("bnuc: failed to download kernel")
+            return 1u8
+        }
+    }
+    let _ = run_host("curl", ["-fsSL", ALPINE_INITRD_URL, "-o", initrd.clone()]) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("bnuc: failed to run curl")
+            return 1u8
+        }
+        std.sys.Nonzero { .. } => {
+            std.sys.Stdio.eprintln("bnuc: failed to download initramfs")
+            return 1u8
+        }
+    }
+
+    // VZLinuxBootLoader requires an uncompressed arm64 Image kernel.
+    // Unwrap Linux EFI zboot (MZ..zimg + gzip) or plain gzip in pure Blood.
+    let kbytes = std.sys.Fs.read(gz_kernel.clone())?
+    let unpacked_bytes = if kbytes.len() >= 2 && kbytes[0] == 0x1fu8 && kbytes[1] == 0x8bu8 {
+        std.compress.gzip.decompress(kbytes.view_of(), 128 * 1024 * 1024) catch {
+            _ => {
+                std.sys.Stdio.eprintln("bnuc: failed to gunzip kernel")
+                return 1u8
+            }
+        }
+    } else {
+        unpack_zboot_if_needed(kbytes.view_of()) catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("bnuc: malformed zboot kernel header")
+                return 1u8
+            }
+            _ => {
+                std.sys.Stdio.eprintln("bnuc: failed to decompress zboot kernel")
+                return 1u8
+            }
+        }
+    }
+    let k_final_len = unpacked_bytes.len()
+    std.sys.Fs.write(raw_kernel, unpacked_bytes)?
+    let _ = try {
+        let _ = run_host("rm", ["-f", gz_kernel])?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+        std.sys.Nonzero { .. } => false
+    }
+
+    let i_final = std.sys.Fs.read(initrd)?
+    write_out("ready: alpine ${ALPINE_VERSION} (kernel ${fmt_mb(k_final_len)}, initramfs ${fmt_mb(i_final.len())})\n")?
+    0u8
+}
+
+priv fn cmd_images() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir = image_dir("alpine")
+    let kp = std.path.join(dir, "Image")
+    let ip = std.path.join(dir, "initramfs")
+    if !file_exists(kp) || !file_exists(ip) {
+        write_out("no images cached (run: bnuc pull alpine)\n")?
+        return 0u8
+    }
+    let k = std.sys.Fs.read(kp)?
+    let i = std.sys.Fs.read(ip)?
+    write_out("IMAGE     VERSION  ARCH     KERNEL    INITRAMFS\n")?
+    write_out("alpine    ${ALPINE_VERSION}    aarch64  ${fmt_mb(k.len())}  ${fmt_mb(i.len())}\n")?
+    0u8
+}
+
+priv fn cmd_ps() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let runs = load_runs(runs_path())
+    if runs.is_empty() {
+        write_out("no sandbox runs recorded\n")?
+        return 0u8
+    }
+    write_out("ID        NAME        STATUS    EXIT  TIME     MEM     NET  COMMAND\n")?
+    for r in runs {
+        let net_s = if r.network { "yes" } else { "no" }
+        write_out("${r.id}  ${r.name}  ${r.status}  ${r.exit_code}     ${r.elapsed_ms}ms  ${r.memory_mb}MB  ${net_s}   ${r.command}\n")?
+    }
+    0u8
+}
+
+priv fn cmd_rm(target: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let path = runs_path()
+    let runs = load_runs(path)
+    let kept: Vec<RunRecord> = []
+    let removed: u64 = 0
+    for r in runs {
+        if r.id == target || r.name == target {
+            removed += 1
+        } else {
+            kept.push(r.clone())
+        }
+    }
+    if removed == 0 {
+        std.sys.Stdio.eprintln("bnuc: no run matching '${target}'")
+        return 1u8
+    }
+    save_runs(path, kept)?
+    write_out("removed ${removed} run(s)\n")?
+    0u8
+}
+
+priv fn parse_run_args(args: Vec<str>) -> RunConfig fails { std.Malformed } {
+    let cfg = RunConfig {}
+    let i: u64 = 1
+    let in_cmd = false
+    while i < args.len() {
+        let a = args[i]
+        if in_cmd {
+            cfg.cmd.push(a.clone())
+            i += 1
+        } else if a == "--" {
+            in_cmd = true
+            i += 1
+        } else if a == "--name" && i + 1 < args.len() {
+            cfg.name = args[i + 1].clone()
+            i += 2
+        } else if a == "--cpus" && i + 1 < args.len() {
+            cfg.cpus = std.num.parse_u64(args[i + 1]) catch {
+                std.Malformed { .. } => fail std.Malformed { at: i }
+                std.Overflow { .. } => fail std.Malformed { at: i }
+            }
+            i += 2
+        } else if a == "--memory" && i + 1 < args.len() {
+            cfg.memory_mb = std.num.parse_u64(args[i + 1]) catch {
+                std.Malformed { .. } => fail std.Malformed { at: i }
+                std.Overflow { .. } => fail std.Malformed { at: i }
+            }
+            i += 2
+        } else if a == "--timeout" && i + 1 < args.len() {
+            cfg.timeout_sec = std.num.parse_u64(args[i + 1]) catch {
+                std.Malformed { .. } => fail std.Malformed { at: i }
+                std.Overflow { .. } => fail std.Malformed { at: i }
+            }
+            cfg.timeout_explicit = true
+            i += 2
+        } else if a == "--mount" && i + 1 < args.len() {
+            let m = parse_mount(args[i + 1], cfg.mounts.len())?
+            cfg.mounts.push(m)
+            i += 2
+        } else if a == "--net" {
+            cfg.network = true
+            i += 1
+        } else if a == "-it" || a == "-ti" || a == "-i" || a == "-t" || a == "--interactive" {
+            cfg.interactive = true
+            i += 1
+        } else if a.starts_with("-") {
+            fail std.Malformed { at: i }
+        } else {
+            in_cmd = true
+            cfg.cmd.push(a.clone())
+            i += 1
+        }
+    }
+    if cfg.cmd.is_empty() {
+        cfg.cmd.push("uname")
+        cfg.cmd.push("-a")
+    }
+    cfg
+}
+
+priv fn cmd_run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let cfg = parse_run_args(args) catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bnuc: invalid run arguments (try: bnuc help)")
+            return 2u8
+        }
+    }
+
+    let helper = vz_helper_path()
+    if !file_exists(helper) {
+        std.sys.Stdio.eprintln("bnuc: missing vz_vm helper at ${helper}")
+        return 1u8
+    }
+
+    let dir = image_dir(cfg.image)
+    let kernel_path = std.path.join(dir, "Image")
+    let base_initrd_path = std.path.join(dir, "initramfs")
+    if !file_exists(kernel_path) || !file_exists(base_initrd_path) {
+        std.sys.Stdio.eprintln("bnuc: image '${cfg.image}' not cached (run: bnuc pull alpine)")
+        return 1u8
+    }
+
+    let id_num = (std.time.wall_ns().to_u64() / 1000000) % 100000000
+    let run_id = "sb${id_num}"
+    if cfg.name.is_empty() {
+        cfg.name = run_id.clone()
+    }
+
+    let tmp_dir = std.path.join(bnuc_home(), "tmp")
+    std.sys.Fs.make_dir_all(tmp_dir)?
+    let merged_initrd = std.path.join(tmp_dir, "${run_id}.initrd")
+
+    // Concatenate Alpine gzipped initramfs + gzipped cpio containing /bnuc-run
+    let base_bytes = std.sys.Fs.read(base_initrd_path)?
+    let script = build_guest_script(cfg)
+    let extra_cpio = build_init_cpio(script)
+    let extra_gz = std.compress.gzip.compress(extra_cpio.view_of())
+    let merged = std.bytes.Bytes.with_capacity(base_bytes.len() + extra_gz.len())
+    merged.push_bytes(base_bytes.view_of())
+    merged.push_bytes(extra_gz.view_of())
+    std.sys.Fs.write(merged_initrd, std.bytes.Bytes.into_vec(move merged))?
+    defer {
+        let rm_ok = try {
+            let _ = run_host("rm", ["-f", merged_initrd.clone()])?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+            std.sys.Nonzero { .. } => false
+        }
+        if !rm_ok {
+            std.sys.Stdio.eprintln("bnuc: warning: could not remove temp initrd ${merged_initrd}")
+        }
+    }
+
+    let vz_args: Vec<str> = [
+        "--kernel", kernel_path,
+        "--initrd", merged_initrd.clone(),
+        "--cmdline", "console=hvc0 quiet rdinit=/bnuc-run",
+        "--cpus", "${cfg.cpus}",
+        "--memory", "${cfg.memory_mb}",
+    ]
+    if !cfg.interactive || cfg.timeout_explicit {
+        vz_args.push("--timeout")
+        vz_args.push("${cfg.timeout_sec}")
+    }
+    if cfg.interactive {
+        vz_args.push("--interactive")
+    }
+    for m in cfg.mounts {
+        let spec = if m.read_only {
+            "${m.tag}:${m.host_path}:ro"
+        } else {
+            "${m.tag}:${m.host_path}"
+        }
+        vz_args.push("--mount")
+        vz_args.push(spec)
+    }
+    if cfg.network {
+        vz_args.push("--net")
+    }
+
+    let timer = std.time.Timer.start()
+    let cmd = std.sys.command(helper)
+    cmd.args = vz_args
+    let exit_status = std.sys.Exit.Code { code: 0u8 }
+    let guest_rc: i64 = 0
+    if cfg.interactive {
+        let opts = std.sys.SpawnOptions {
+            stdin: .Inherit
+            stdout: .Inherit
+            stderr: .Inherit
+            own_group: false
+            reset_sigpipe: false
+        }
+        let child = std.sys.spawn_io(cmd, opts)?
+        exit_status = child.wait()?
+    } else {
+        let out = std.sys.Process.run_status(cmd)?
+        exit_status = out.status
+        let (guest_out, rc) = extract_guest_output(out.stdout)
+        guest_rc = rc
+        if !guest_out.is_empty() {
+            write_out(guest_out)?
+            write_out("\n")?
+        }
+        if !out.stderr.is_empty() {
+            std.sys.Stdio.eprintln(out.stderr.trim())
+        }
+    }
+    let elapsed_ms = timer.elapsed_ms()
+
+    let host_code: u8 = match exit_status {
+        .Code { code } => code,
+        .Signal { number } => 128u8 + number,
+        .Unknown => 1u8,
+    }
+    let status = if host_code == 124u8 {
+        "timeout"
+    } else if guest_rc == 0 && host_code == 0u8 {
+        "exited"
+    } else {
+        "failed"
+    }
+    let final_rc: i64 = if host_code == 124u8 {
+        124
+    } else if host_code != 0u8 {
+        host_code.to_i64()
+    } else {
+        guest_rc
+    }
+
+    let cmd_display = std.text.join(cfg.cmd, " ")
+    let runs = load_runs(runs_path())
+    runs.push(RunRecord {
+        id: run_id
+        name: cfg.name
+        image: cfg.image
+        command: cmd_display
+        cpus: cfg.cpus
+        memory_mb: cfg.memory_mb
+        network: cfg.network
+        status: status
+        exit_code: final_rc
+        elapsed_ms: elapsed_ms
+    })
+    save_runs(runs_path(), runs)?
+
+    if final_rc < 0 { 1u8 } else if final_rc > 255 { 1u8 } else { final_rc.to_u8() }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.is_empty() {
+        return cmd_help()?
+    }
+    match args[0] {
+        "help" | "-h" | "--help" => cmd_help()?,
+        "info" => cmd_info()?,
+        "pull" => {
+            let img = if args.len() >= 2 { args[1].clone() } else { "alpine" }
+            cmd_pull(img)?
+        },
+        "images" => cmd_images()?,
+        "ps" | "list" => cmd_ps()?,
+        "rm" => {
+            if args.len() < 2 {
+                std.sys.Stdio.eprintln("usage: bnuc rm <id|name>")
+                return 2u8
+            }
+            cmd_rm(args[1])?
+        },
+        "run" => cmd_run(args)?,
+        _ => {
+            std.sys.Stdio.eprintln("bnuc: unknown command '${args[0]}' (try: bnuc help)")
+            2u8
+        },
+    }
+}

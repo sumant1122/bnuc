@@ -1,0 +1,12 @@
+.blood/
+target/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bnuc
+/vz/vz_vm
+.DS_Store

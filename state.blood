@@ -1,0 +1,216 @@
+namespace bnuc
+
+@derive(std.Json)
+pub struct RunRecord {
+    pub id: str
+    pub name: str
+    pub image: str
+    pub command: str
+    pub cpus: u64
+    pub memory_mb: u64
+    pub network: bool
+    pub status: str
+    pub exit_code: i64
+    pub elapsed_ms: u64
+}
+
+pub struct MountSpec {
+    pub tag: str
+    pub host_path: str
+    pub guest_path: str
+    pub read_only: bool
+}
+
+pub struct RunConfig {
+    pub name: str = ""
+    pub image: str = "alpine"
+    pub cpus: u64 = 2
+    pub memory_mb: u64 = 512
+    pub network: bool = false
+    pub interactive: bool = false
+    pub timeout_sec: u64 = 30
+    pub timeout_explicit: bool = false
+    pub mounts: Vec<MountSpec> = []
+    pub cmd: Vec<str> = []
+}
+
+/// Parses `HOST:GUEST` or `HOST:GUEST:ro` into a `MountSpec`.
+pub fn parse_mount(spec: str, idx: u64) -> MountSpec fails { std.Malformed } {
+    let parts = spec.split(":")
+    if parts.len() < 2 || parts.len() > 3 {
+        fail std.Malformed { at: 0 }
+    }
+    let host = parts[0].clone()
+    let guest = parts[1].clone()
+    if host.is_empty() || guest.is_empty() {
+        fail std.Malformed { at: 0 }
+    }
+    let ro = if parts.len() == 3 {
+        if parts[2] == "ro" {
+            true
+        } else if parts[2] == "rw" {
+            false
+        } else {
+            fail std.Malformed { at: 0 }
+        }
+    } else {
+        false
+    }
+    MountSpec {
+        tag: "m${idx}"
+        host_path: host
+        guest_path: guest
+        read_only: ro
+    }
+}
+
+/// Single-quotes a string safely for POSIX `/bin/sh`.
+pub fn sh_quote(s: str) -> str {
+    let out = "'"
+    out.push(s.replace("'", "'\"'\"'"))
+    out.push("'")
+    out
+}
+
+/// Generates the guest init script executed as PID 1 inside the Alpine micro-VM.
+pub fn build_guest_script(cfg: RunConfig) -> str {
+    let out = "#!/bin/sh\n"
+    out.push("/bin/busybox --install -s /bin 2>/dev/null || true\n")
+    out.push("/bin/busybox mount -t proc proc /proc 2>/dev/null\n")
+    out.push("/bin/busybox mount -t sysfs sysfs /sys 2>/dev/null\n")
+    out.push("/bin/busybox mount -t devtmpfs devtmpfs /dev 2>/dev/null\n")
+    out.push("/bin/busybox mkdir -p /tmp /run\n")
+    if cfg.network {
+        out.push("ip link set lo up 2>/dev/null\n")
+        out.push("ip link set eth0 up 2>/dev/null\n")
+        out.push("udhcpc -i eth0 -q -n -t 3 >/dev/null 2>&1 || true\n")
+    }
+    for m in cfg.mounts {
+        out.push("mkdir -p ")
+        out.push(sh_quote(m.guest_path))
+        out.push("\n")
+        if m.read_only {
+            out.push("mount -t virtiofs -o ro ")
+        } else {
+            out.push("mount -t virtiofs ")
+        }
+        out.push(m.tag)
+        out.push(" ")
+        out.push(sh_quote(m.guest_path))
+        out.push("\n")
+    }
+    out.push("export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n")
+    let cmd_str = ""
+    let i: u64 = 0
+    while i < cfg.cmd.len() {
+        if i > 0 { cmd_str.push(" ") }
+        cmd_str.push(sh_quote(cfg.cmd[i]))
+        i += 1
+    }
+    if cfg.interactive {
+        out.push("export TERM=xterm-256color\n")
+        out.push("export PS1='bnuc:\\w# '\n")
+        out.push("export HOME=/root\n")
+        out.push("/bin/busybox mkdir -p /root\n")
+        out.push("cd /root\n")
+        out.push("cat > /tmp/bnuc-shell.sh <<'BNUC_EOF'\n")
+        out.push("#!/bin/sh\n")
+        out.push("export TERM=xterm-256color\n")
+        out.push("export PS1='bnuc:\\w# '\n")
+        out.push("export HOME=/root\n")
+        out.push("cd /root\n")
+        out.push("exec ")
+        out.push(cmd_str)
+        out.push("\n")
+        out.push("BNUC_EOF\n")
+        out.push("/bin/busybox chmod +x /tmp/bnuc-shell.sh\n")
+        out.push("/bin/busybox getty -n -L -l /tmp/bnuc-shell.sh 115200 hvc0\n")
+        out.push("/bin/busybox sync\n")
+        out.push("/bin/busybox poweroff -f\n")
+    } else {
+        out.push("echo __BNUC_START__\n")
+        out.push(cmd_str)
+        out.push("\n")
+        out.push("__BNUC_RC=$?\n")
+        out.push("echo\n")
+        out.push(r"echo __BNUC_EXIT_${__BNUC_RC}__")
+        out.push("\n")
+        out.push("/bin/busybox sync\n")
+        out.push("/bin/busybox poweroff -f\n")
+    }
+    out
+}
+
+/// Extracts stdout between `__BNUC_START__` and `__BNUC_EXIT_<code>__`.
+pub fn extract_guest_output(raw: str) -> (str, i64) {
+    let body = match try raw.find("__BNUC_START__") {
+        .Ok(pos) => raw[pos + 14..raw.len()],
+        .Err(_) => raw,
+    }
+    let body = body.trim()
+    let exit_code: i64 = 0
+    match try body.find("__BNUC_EXIT_") {
+        .Ok(pos) => {
+            let after = body[pos + 12..body.len()]
+            match try after.find("__") {
+                .Ok(e) => {
+                    exit_code = std.num.parse_i64(after[0..e].trim()) ?? 0
+                },
+                .Err(_) => (),
+            }
+            (body[0..pos].trim().clone(), exit_code)
+        },
+        .Err(_) => (body.clone(), exit_code),
+    }
+}
+
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+pub fn load_runs(path: str) -> Vec<RunRecord> needs { std.sys.Fs } {
+    if !file_exists(path) { return [] }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return []
+        std.Malformed { .. } => return []
+    }
+    std.json.decode<Vec<RunRecord>>(text) catch {
+        std.json.Bad { .. } => []
+    }
+}
+
+pub fn save_runs(path: str, runs: Vec<RunRecord>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let encoded = std.json.encode<Vec<RunRecord>>(runs)
+    std.sys.write_text(path, encoded)?
+}
+
+pub fn fmt_mb(bytes: u64) -> str {
+    let tenths = (bytes * 10) / 1048576
+    let whole = tenths / 10
+    let frac = tenths % 10
+    "${whole}.${frac} MB"
+}
+
+priv fn read_u32_le(data: [u8], off: u64) -> u64 {
+    data[off].to_u64()
+        | (data[off + 1].to_u64() << 8)
+        | (data[off + 2].to_u64() << 16)
+        | (data[off + 3].to_u64() << 24)
+}
+
+/// Unwraps a Linux EFI `zboot` (`MZ..zimg` + gzip payload) kernel image in pure Blood.
+/// If the input is not a `zboot` container, returns a copy of the original bytes.
+pub fn unpack_zboot_if_needed(data: [u8]) -> Vec<u8> fails { std.compress.gzip.Error, std.Malformed } {
+    if data.len() >= 32
+        && data[0] == 0x4du8 && data[1] == 0x5au8
+        && data[4] == 0x7au8 && data[5] == 0x69u8 && data[6] == 0x6du8 && data[7] == 0x67u8
+    {
+        let off = read_u32_le(data, 8)
+        let sz = read_u32_le(data, 12)
+        if off + sz > data.len() || sz == 0 {
+            fail std.Malformed { at: off }
+        }
+        return std.compress.gzip.decompress(data[off..off + sz], 128 * 1024 * 1024)?
+    }
+    data.to_vec()
+}

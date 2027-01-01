@@ -1,0 +1,5 @@
+Package {
+    name: "bnuc"
+    version: "0.1.0"
+    entry: "bnuc.main"
+}

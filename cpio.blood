@@ -1,0 +1,62 @@
+namespace bnuc
+
+priv fn push_hex8(mut out: std.bytes.Bytes, v: u64) {
+    let digits = "0123456789abcdef"
+    let i: u64 = 0
+    while i < 8 {
+        let shift = (7 - i) * 4
+        let nib = (v >> shift) & 15
+        out.push_byte(digits.byte(nib))
+        i += 1
+    }
+}
+
+priv fn align4(mut out: std.bytes.Bytes) {
+    while (out.len() % 4) != 0 {
+        out.push_byte(0u8)
+    }
+}
+
+/// Appends one file entry to a POSIX `newc` (SVR4 without CRC) cpio archive.
+pub fn cpio_push_file(
+    mut out: std.bytes.Bytes,
+    name: str,
+    content: str,
+    mode: u64,
+    ino: u64,
+) {
+    let name_len = name.len() + 1
+    let size = content.len()
+    out.push_str("070701")
+    push_hex8(mut out, ino)
+    push_hex8(mut out, mode)
+    push_hex8(mut out, 0)         // uid
+    push_hex8(mut out, 0)         // gid
+    push_hex8(mut out, 1)         // nlink
+    push_hex8(mut out, 0)         // mtime
+    push_hex8(mut out, size)      // filesize
+    push_hex8(mut out, 0)         // devmajor
+    push_hex8(mut out, 0)         // devminor
+    push_hex8(mut out, 0)         // rdevmajor
+    push_hex8(mut out, 0)         // rdevminor
+    push_hex8(mut out, name_len)  // namesize (includes NUL)
+    push_hex8(mut out, 0)         // check
+    out.push_str(name)
+    out.push_byte(0u8)
+    align4(mut out)
+    out.push_str(content)
+    align4(mut out)
+}
+
+/// Finalizes a POSIX `newc` cpio archive with `TRAILER!!!`.
+pub fn cpio_finish(mut out: std.bytes.Bytes) {
+    cpio_push_file(mut out, "TRAILER!!!", "", 0, 0)
+}
+
+/// Builds a standalone cpio archive containing a single executable `/bnuc-run` script.
+pub fn build_init_cpio(script: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    cpio_push_file(mut b, "bnuc-run", script, 0o100755, 1)
+    cpio_finish(mut b)
+    std.bytes.Bytes.into_vec(move b)
+}
