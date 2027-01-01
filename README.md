@@ -1,10 +1,39 @@
 # bnuc
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Platform: macOS arm64](https://img.shields.io/badge/platform-macOS%20arm64-lightgrey.svg)](#requirements)
+[![Blood 0.0.30](https://img.shields.io/badge/Blood-0.0.30-crimson.svg)](https://github.com/anomalyco/blood)
+[![Status: Experimental](https://img.shields.io/badge/status-experimental-orange.svg)](#highlights)
+
 A minimalist, zero-daemon Linux micro-VM container engine for **Apple Silicon macOS**, inspired by [Nucleus](https://github.com/sumant1122/Nucleus) and written in [Blood](https://github.com/anomalyco/blood).
 
 Runs isolated **Alpine Linux 6.12 (`aarch64`)** sandboxes on Apple's `Virtualization.framework` — booting from cold start to command execution and clean shutdown in **~300 ms**.
 
 > **Early prototype.** Built with Blood `0.0.30` (pre-alpha). Designed for local experimentation and fast AI-agent sandboxing on macOS arm64.
+
+---
+
+## Demo
+
+<!-- Replace with a recording: e.g. ![bnuc demo](docs/demo.gif) -->
+
+```text
+$ ./bnuc run --name hello -- sh -c "uname -a && id && free -m"
+Linux (none) 6.12.115-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-11-01 15:08:12 aarch64 Linux
+uid=0(root) gid=0(root)
+              total        used        free      shared  buff/cache   available
+Mem:            468          34         411          23          23         407
+Swap:             0           0           0
+
+$ ./bnuc run -it --name demo -- sh
+bnuc:~# tty
+/dev/hvc0
+bnuc:~# exit
+
+$ ./bnuc ps
+ID          NAME     STATUS  EXIT  TIME   MEM    NET  COMMAND
+sb91457800  hello    exited  0     300ms  512MB  no   sh -c uname -a && id && free -m
+```
 
 ---
 
@@ -195,3 +224,7 @@ Tests cover the POSIX `newc` cpio builder, mount spec parsing, guest output/exit
 
 - Inspired by [Nucleus](https://github.com/sumant1122/Nucleus) (minimalist Linux container engine in Rust)
 - Built with [Blood](https://github.com/anomalyco/blood)
+
+## License
+
+[MIT](LICENSE)
