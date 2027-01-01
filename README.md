@@ -15,24 +15,8 @@ Runs isolated **Alpine Linux 6.12 (`aarch64`)** micro-VMs on Apple's `Virtualiza
 
 ## Demo
 
-<!-- Replace with a recording: e.g. ![bnuc demo](docs/demo.gif) -->
+https://github.com/user-attachments/assets/0d11bc5f-8a09-424d-a5f5-f452a22ec9cc
 
-```text
-$ ./bnuc run --name hello -- sh -c "uname -a && id && free -m"
-Linux (none) 6.12.115-0-virt #1-Alpine SMP PREEMPT_DYNAMIC 2026-11-01 15:08:12 aarch64 Linux
-uid=0(root) gid=0(root)
-              total        used        free      shared  buff/cache   available
-Mem:            468          34         411          23          23         407
-Swap:             0           0           0
-
-$ ./bnuc run -it --name demo -- sh
-bnuc:~# tty
-/dev/hvc0
-bnuc:~# exit
-
-$ ./bnuc ps
-ID          NAME     STATUS  EXIT  TIME   MEM    NET  COMMAND
-sb91457800  hello    exited  0     300ms  512MB  no   sh -c uname -a && id && free -m
 ```
 
 ---
